@@ -9,8 +9,8 @@ pub fn main() !void {
   var gpa = std.heap.DebugAllocator(.{}).init;
   defer _ = gpa.deinit();
 
-  var ctx = tensor.TensorCtx.init(gpa.allocator(), .METAL, true);
-  defer ctx.deinit();
+  var ctx = try tensor.TensorCtx.init(gpa.allocator(), .METAL, true);
+  defer ctx.deinit() catch {};
 
   const a = try Tensor(f32).ones(&ctx, &.{32, 64});
   const b = try Tensor(f32).ones(&ctx, &.{32, 64});

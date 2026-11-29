@@ -48,6 +48,19 @@ pub fn build(b: *std.Build) void {
       "GPU", "NVVM", "ROCDL", "Conversion", "RegisterEverything",
     };
 
+    // zig 0.17 removed @cImport; bindings are generated from src/capi.h instead
+    const capi = b.addTranslateC(.{
+      .root_source_file = b.path("src/capi.h"),
+      .target = target,
+      .optimize = optimize,
+      .link_libc = true,
+    });
+    capi.addIncludePath(llvm_path.path(b, "include"));
+    capi.addIncludePath(b.path("mlir/include"));
+    const capi_gen = capi.addModule("capi_gen");
+    mod.addImport("capi_gen", capi_gen);
+    exe.root_module.addImport("capi_gen", capi_gen);
+
     exe.root_module.addIncludePath(llvm_path.path(b, "include"));
     exe.root_module.addLibraryPath(llvm_path.path(b, "lib"));
 
@@ -105,9 +118,7 @@ pub fn build(b: *std.Build) void {
     run_step.dependOn(&run_cmd.step);
     run_cmd.step.dependOn(b.getInstallStep());
 
-    if (b.args) |args| {
-        run_cmd.addArgs(args);
-    }
+    run_cmd.addPassthruArgs();
 
     const mod_tests = b.addTest(.{
         .root_module = mod,

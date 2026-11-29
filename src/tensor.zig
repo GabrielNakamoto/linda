@@ -2,7 +2,7 @@ const std = @import("std");
 const mlir = @import("mlir.zig");
 const backend = @import("backend.zig");
 const cuda = @import("cudaz");
-// const runtime = @import("runtime.zig");
+const runtime = @import("runtimes/runtime.zig");
 const helpers = @import("helpers.zig");
 
 pub const IROp = enum {
@@ -23,14 +23,24 @@ pub fn dtypeOf(comptime T: type) DType {
   };
 }
 
+pub fn dtypeToZig(dtype: DType) type {
+  return switch(dtype) {
+    .f32 => f32,
+    .u32 => u32,
+    .i32 => i32
+  };
+}
+
 pub const TensorCtx = struct {
   targetArch: backend.Arch,
   arena: std.heap.ArenaAllocator,
+  runtime: runtime.Runtime,
   compile_arena: std.heap.ArenaAllocator,
   debug: bool,
 
-  pub fn init(backing: std.mem.Allocator, arch: backend.Arch, debug: bool) TensorCtx {
+  pub fn init(backing: std.mem.Allocator, arch: backend.Arch, debug: bool) !TensorCtx {
     return .{
+      .runtime = try runtime.Runtime.fromArch(arch),
       .arena = .init(backing),
       .compile_arena = .init(backing),
       .debug = debug,
@@ -38,8 +48,9 @@ pub const TensorCtx = struct {
     };
   }
 
-  pub fn deinit(self: *TensorCtx) void {
+  pub fn deinit(self: *TensorCtx) !void {
     self.arena.deinit();
+    self.runtime.deinit();
     std.debug.print("Was that life? Well then! Once more!\n", .{});
   }
 };
@@ -140,8 +151,16 @@ pub fn Tensor(comptime T: type) type {
       defer mlir_gen.deinit();
 
       const mlirModule = try mlir_gen.compileTensorSchedule(tensor_schedule);
-      _ = try backend.compileKernel(
+      const source = try backend.compileKernel(
         self.ctx.compile_arena.allocator(), mlir_gen.ctx, mlirModule, self.ctx.targetArch, self.ctx.debug);
+
+      var threadDims: [3]u32 = @splat(0);
+      var blockDims: [3]u32 = @splat(0);
+      try helpers.extractKernelDimensions(mlir_gen.ctx, mlirModule, &threadDims, &blockDims);
+
+      const kernel = runtime.KernelImage{
+        .source = source, .thread_dims = &threadDims, .grid_dims = &blockDims, .schedule = tensor_schedule };
+      _ = kernel;
 
       // const hostResult = try runtime.launchCUDAKernel(T, self.ctx.compile_arena.allocator(), ptx, tensor_schedule);
 

@@ -34,19 +34,6 @@ fn compileMetal(gpa: std.mem.Allocator, mlirCtx: c.MlirContext, mlirModule: c.Ml
 }
 
 // ********* NVIDIA **********
-fn extractGpuBinary(module: c.MlirModule) !c.MlirStringRef {
-  const moduleOp = c.mlirModuleGetOperation(module);
-  const symbols = c.mlirSymbolTableCreate(moduleOp);
-  defer c.mlirSymbolTableDestroy(symbols);
-
-  const binary = c.mlirSymbolTableLookup(symbols, helpers.stringRef("linda_program_kernel"));
-  if (c.mlirOperationIsNull(binary)) return error.GpuBinNotFound;
-
-  const objects = c.mlirOperationGetInherentAttributeByName(binary, helpers.stringRef("objects"));
-  const object = c.mlirArrayAttrGetElement(objects, 0);
-  return c.mlirGPUObjectAttrGetObject(object);
-}
-
 fn compilePTX(mlirCtx: c.MlirContext, mlirModule: c.MlirModule, debug: bool) ![]const u8 {
   const pm = c.mlirPassManagerCreate(mlirCtx);
 
@@ -72,7 +59,7 @@ fn compilePTX(mlirCtx: c.MlirContext, mlirModule: c.MlirModule, debug: bool) ![]
 
   helpers.mlirAssertGood(c.mlirPassManagerRunOnOp(pm, c.mlirModuleGetOperation(mlirModule)));
 
-  const ptx = try extractGpuBinary(mlirModule);
+  const ptx = try helpers.extractGpuBinary(mlirModule);
   const slice = ptx.data[0..ptx.length:0];
 
   if (debug) {

@@ -2,7 +2,48 @@ const std = @import("std");
 const tensor = @import("tensor.zig");
 const c = @import("capi.zig").imports;
 
-// Generic
+// ******* IR traversal / GPU metadata extraction *******
+pub fn getGPUModule(mlirModule: c.MlirModule) !c.MlirOperation {
+  const moduleOp = c.mlirModuleGetOperation(mlirModule);
+  const symbols = c.mlirSymbolTableCreate(moduleOp);
+  defer c.mlirSymbolTableDestroy(symbols);
+
+  const gpuMod = c.mlirSymbolTableLookup(symbols, stringRef("linda_program_kernel"));
+  if (c.mlirOperationIsNull(gpuMod)) return error.GpuModuleNotFound;
+  return gpuMod;
+}
+
+pub fn extractGpuBinary(module: c.MlirModule) !c.MlirStringRef {
+  const binary = try getGPUModule(module);
+  const objects = c.mlirOperationGetInherentAttributeByName(binary, stringRef("objects"));
+  const object = c.mlirArrayAttrGetElement(objects, 0);
+  return c.mlirGPUObjectAttrGetObject(object);
+}
+
+pub fn extractKernelDimensions(mlirCtx: c.MlirContext, mlirModule: c.MlirModule, threadDims: []u32, blockDims: []u32) !void {
+  // (1) find gpu.func
+  const gpuModule = try getGPUModule(mlirModule);
+  const region = c.mlirOperationGetRegion(gpuModule, 0);
+  const block = c.mlirRegionGetFirstBlock(region);
+  var op = c.mlirBlockGetFirstOperation(block);
+  const id = c.mlirIdentifierGet(mlirCtx, stringRef("gpu.func"));
+  while (! c.mlirOperationIsNull(op)) : (op = c.mlirOperationGetNextInBlock(op)) {
+    const opId = c.mlirOperationGetName(op);
+    if (c.mlirIdentifierEqual(opId, id)) break;
+  }
+
+  if (c.mlirOperationIsNull(op)) return error.NoKernelInModule;
+
+  // (2) extract known thread attributes
+  const blockAttr = c.mlirOperationGetAttributeByName(op, stringRef("known_block_size"));
+  const gridAttr = c.mlirOperationGetAttributeByName(op, stringRef("known_grid_size"));
+  for (0..3) |i| {
+    threadDims[i] = @intCast(c.mlirDenseI32ArrayGetElement(blockAttr, 0));
+    blockDims[i] = @intCast(c.mlirDenseI32ArrayGetElement(gridAttr, 0));
+  }
+}
+
+// ******** Generic *******
 pub fn numel(shape: []const u64) u64 {
   var n: u64 = 1;
   for (shape) |dim| n *= dim;
