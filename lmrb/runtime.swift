@@ -1,43 +1,30 @@
 import Foundation
 import Metal
 
-// from a high level how does Metal 4 API work?
-//
-// - Device object
-// - Command queue
-// - Command buffer
-// - Command Allocator
-// - Compiler
-// - Compute pipeline
-// - Device buffers (unified memory)
-// - Compute Encoder
-// - Argument Table
-// - Residency Set
-//
 // (1) startup
 // (2) kernel launch
 // (3) kernel sync? just block for now until we have result, SharedEvents
 private final class Runtime {
   let device: any MTLDevice
   let queue: any MTL4CommandQueue
-  let event: any MTLSharedEvent
   let allocator: any MTL4CommandAllocator
   let compiler: any MTL4Compiler
   var buffers: Array<MTLBuffer>
+  var signal: UInt64
 
   init() throws {
     guard let device = MTLCreateSystemDefaultDevice(),
           let queue = device.makeMTL4CommandQueue(),
-          let event = device.makeSharedEvent()
           let allocator = device.makeCommandAllocator()
     else {
       throw RuntimeError.initializationFailed;
     }
 
+    self.signal = 1;
     self.compiler = try device.makeCompiler(descriptor: MTL4CompilerDescriptor());
     self.device = device;
     self.queue = queue;
-    self.event = event;
+    self.allocator = allocator;
     self.buffers = [];
   }
 }
@@ -50,81 +37,96 @@ private enum RuntimeError: Error {
 @c(lmrb_runtime_launch_kernel)
 public func runtime_launch_kernel(_ pointer: UnsafeMutableRawPointer?, _ source: UnsafePointer<Int8>,
   lidx: Int, lidy: Int, lidz: Int, gidx: Int, gidy: Int, gidz: Int
-) {
+) -> Int {
   guard let pointer else { return -1; }
   let runtime = Unmanaged<Runtime>.fromOpaque(pointer).takeUnretainedValue();
 
-  let lib = try runtime.device.makeLibrary(source, nil);
-  let tableDescriptor = MTL4ArgumentTableDescriptor();
-  tableDescriptor.label = "bindings";
-  tableDescriptor.maxBufferBindCount = runtime.buffers.count;
+  do {
+    guard let done = runtime.device.makeSharedEvent() else {
+      return -1;
+    };
 
-  let bindings = try device.makeArgumentTable(descriptor: tableDescriptor);
-  let funcDescr = MTL4LibraryFunctionDescriptor();
-  funcDescr.library = lib;
-  funcDescr.name = "";
+    let sourceString = String(cString: source);
+    let lib = try runtime.device.makeLibrary(source: sourceString, options: nil);
 
-  let pipeDescr = MTL4ComputePipelineDescriptor();
-  pipeDescr.computeFunctionDescr = funcDescr;
-  pipeDescr.label = "linda pipeline";
+    let tableDescriptor = MTL4ArgumentTableDescriptor();
+    tableDescriptor.label = "bindings";
+    tableDescriptor.maxBufferBindCount = runtime.buffers.count;
 
-  let pipeline = try runtime.compiler.makeComputePipelineState(descriptor: pipeDescr);
+    let bindings = try runtime.device.makeArgumentTable(descriptor: tableDescriptor);
+    let funcDescr = MTL4LibraryFunctionDescriptor();
+    funcDescr.library = lib;
+    funcDescr.name = "";
 
-  for (i, buf) in runtime.buffers.enumerated() {
-    bindings.setAddress(buf.gpuAddress, index: i);
-  }
+    let pipeDescr = MTL4ComputePipelineDescriptor();
+    pipeDescr.computeFunctionDescriptor = funcDescr;
+    pipeDescr.label = "linda pipeline";
 
-  let commandBuffer = device.makeCommandBuffer();
+    let pipeline = try runtime.compiler.makeComputePipelineState(descriptor: pipeDescr);
 
-  commandBuffer.beginCommandBuffer(allocator: runtime.allocator);
-  guard let computeEncoder = commandBuffer.makeComputeEncoder() else {
-    return -1;
-  }
+    for (i, buf) in runtime.buffers.enumerated() {
+      bindings.setAddress(buf.gpuAddress, index: i);
+    }
 
-  let residencyDescr = MTLResidencySetDescriptor();
-  residencyDescr.initialCapacity = runtime.buffers.count;
-  let residency = try device.makeResidencySet(descriptor: residencyDescr);
-  for buf in runtime.buffers {
-    residency.addAllocation(buf);
-  }
-  residency.commit();
+    guard let commandBuffer = runtime.device.makeCommandBuffer() else {
+      return -1;
+    };
 
-  computeEncoder.setComputePipelineState(pipeline);
-  computeEncoder.setArgumentTable(bindings);
+    commandBuffer.beginCommandBuffer(allocator: runtime.allocator);
+    guard let computeEncoder = commandBuffer.makeComputeCommandEncoder() else {
+      return -1;
+    }
 
-  let threadDims = MTLSize(width: gidx, height: gidy, depth: gidz);
-  let gridDims = MTLSize(width: lidx, height: lidxy, depth: lidz);
+    let residencyDescr = MTLResidencySetDescriptor();
+    residencyDescr.initialCapacity = runtime.buffers.count;
+    let residency = try runtime.device.makeResidencySet(descriptor: residencyDescr);
+    for buf in runtime.buffers {
+      residency.addAllocation(buf);
+    }
+    residency.commit();
 
-  computeEncoder.dispatchThreadgroups(threadgroupsPerGrid: gridDims, threadsPerThreadgroup: threadDims);
+    computeEncoder.setComputePipelineState(pipeline);
+    computeEncoder.setArgumentTable(bindings);
 
-  computeEncoder.endEncoding();
-  commandBuffer.endCommandBuffer();
-  // TODO: how to batch together command buffers? more efficient pipelining
-  commandQueue.commit([commandBuffer]);
+    let threadDims = MTLSize(width: gidx, height: gidy, depth: gidz);
+    let gridDims = MTLSize(width: lidx, height: lidy, depth: lidz);
 
-  // TODO: async dispatch? for now just block thread
-  commandBuffer.waitUntilCompleted();
+    computeEncoder.dispatchThreadgroups(threadgroupsPerGrid: gridDims, threadsPerThreadgroup: threadDims);
+
+    computeEncoder.endEncoding();
+    commandBuffer.endCommandBuffer();
+    // TODO: how to batch together command buffers? more efficient pipelining
+    runtime.queue.commit([commandBuffer]);
+    runtime.queue.signalEvent(done, value: runtime.signal);
+
+    // TODO: async dispatch? for now just block thread
+    done.wait(untilSignaledValue: runtime.signal, timeoutMS: UInt64.max);
+
+    runtime.signal += 1;
+  } catch { return -1; }
+
   return 0;
 }
 
 // TODO: could just write these as class methods and then unwrap the instance ptr + invoke
 @c(lmrb_runtime_get_buffer)
-public func runtime_get_buffer(_ pointer: UnsafeMutableRawPointer?, _ idx: Int) -> UnsafeMutableRawPointer {
-  guard let pointer else { return -1; }
+public func runtime_get_buffer(_ pointer: UnsafeMutableRawPointer?, _ idx: Int) -> UnsafeMutableRawPointer? {
+  guard let pointer else { return nil; }
   let runtime = Unmanaged<Runtime>.fromOpaque(pointer).takeUnretainedValue();
   return runtime.buffers[idx].contents();
 }
 
 // TODO: buffers should try to be reused as much as possible, ring buffer??
 @c(lmrb_runtime_clear_buffers)
-public func runtime_clear_buffers(_ pointer: UnsafeMutableRawPointer?) {
+public func runtime_clear_buffers(_ pointer: UnsafeMutableRawPointer?) -> Int {
   guard let pointer else { return -1; }
   let runtime = Unmanaged<Runtime>.fromOpaque(pointer).takeUnretainedValue();
   runtime.buffers.removeAll();
+  return 0;
 }
 
 @c(lmrb_runtime_fill_buffer)
-public func runtime_fill_buffer(_ pointer: UnsafeMutableRawPointer?, idx: Int, _ src: UnsafeMutableRawPointer) -> Int {
+public func runtime_fill_buffer(_ pointer: UnsafeMutableRawPointer?, idx: Int, _ src: UnsafeRawPointer) -> Int {
   guard let pointer else { return -1; }
   let runtime = Unmanaged<Runtime>.fromOpaque(pointer).takeUnretainedValue();
   let buf = runtime.buffers[idx];

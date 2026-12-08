@@ -12,24 +12,32 @@ pub const IROp = enum {
   Reshape
 };
 
-pub const DType = enum { f32, u32, i32 };
+pub const DType = enum {
+  f32, u32, i32,
 
-pub fn dtypeOf(comptime T: type) DType {
-  return switch(T) {
-    f32 => .f32,
-    u32 => .u32,
-    i32 => .i32,
-    else => @compileError("unsupported tensor dtype: " ++ @typeName(T))
-  };
-}
+  pub fn sizeOf(self: DType) u32 {
+    return switch(self) {
+      .f32, .u32, .i32 => 4
+    };
+  }
 
-pub fn dtypeToZig(dtype: DType) type {
-  return switch(dtype) {
-    .f32 => f32,
-    .u32 => u32,
-    .i32 => i32
-  };
-}
+  pub fn toZig(self: DType) type {
+    return switch(self) {
+      .f32 => f32,
+      .u32 => u32,
+      .i32 => i32
+    };
+  }
+
+  pub fn of(comptime T: type) DType {
+    return switch(T) {
+      f32 => .f32,
+      u32 => .u32,
+      i32 => .i32,
+      else => @compileError("unsupported tensor dtype: " ++ @typeName(T))
+    };
+  }
+};
 
 pub const TensorCtx = struct {
   targetArch: backend.Arch,
@@ -89,7 +97,7 @@ pub const Node = struct {
 };
 
 pub fn Tensor(comptime T: type) type {
-  _ = dtypeOf(T);
+  _ = DType.of(T);
 
   return struct {
     const Self = @This();
@@ -104,7 +112,7 @@ pub fn Tensor(comptime T: type) type {
       for (data) |*x| x.* = 1.0;
 
       const node = try ctx.arena.allocator().create(Node);
-      node.* = .{ .op = IROp.Buffer, .shape = new_shape, .data = std.mem.sliceAsBytes(data), .dtype = dtypeOf(T) };
+      node.* = .{ .op = IROp.Buffer, .shape = new_shape, .data = std.mem.sliceAsBytes(data), .dtype = DType.of(T) };
       return .{ .node = node, .ctx = ctx };
     }
 
@@ -158,15 +166,15 @@ pub fn Tensor(comptime T: type) type {
       var blockDims: [3]u32 = @splat(0);
       try helpers.extractKernelDimensions(mlir_gen.ctx, mlirModule, &threadDims, &blockDims);
 
+      // runtime dispatch
       const kernel = runtime.KernelImage{
         .source = source, .thread_dims = &threadDims, .grid_dims = &blockDims, .schedule = tensor_schedule };
-      _ = kernel;
-
-      // const hostResult = try runtime.launchCUDAKernel(T, self.ctx.compile_arena.allocator(), ptx, tensor_schedule);
+      const outputBuffer = try self.ctx.runtime.exec(self.ctx.arena.allocator(), kernel);
 
       const new_node = try self.ctx.arena.allocator().create(Node);
       new_node.* = self.node.*;
-      // new_node.*.data = std.mem.sliceAsBytes(hostResult);
+      new_node.*.data = std.mem.sliceAsBytes(outputBuffer);
+
       return .{ .node = new_node, .ctx = self.ctx };
     }
   };

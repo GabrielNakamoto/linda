@@ -9,7 +9,7 @@ pub const Runtime = opaque {};
 pub extern fn lmrb_runtime_create() ?*Runtime;
 pub extern fn lmrb_runtime_destroy(runtime: ?*Runtime) void;
 pub extern fn lmrb_runtime_add_buffer(runtime: ?*Runtime, size: isize) isize;
-pub extern fn lmrb_runtime_fill_buffer(runtime: ?*Runtime, idx: isize, src: *anyopaque) isize;
+pub extern fn lmrb_runtime_fill_buffer(runtime: ?*Runtime, idx: isize, src: *const anyopaque) isize;
 pub extern fn lmrb_runtime_launch_kernel(runtime: ?*Runtime, source: [*c]const u8,
   lidx: isize, lidy: isize, lidz: isize, gidx: isize, gidy: isize, gidz: isize) isize;
 pub extern fn lmrb_runtime_clear_buffers(runtime: ?*Runtime) void;
