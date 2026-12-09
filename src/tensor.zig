@@ -72,7 +72,7 @@ pub const Node = struct {
 
   pub fn print(self: Node, comptime T: type) void {
     const data = if (self.data) |bytes| std.mem.bytesAsSlice(T, bytes) else null;
-    std.debug.print("Tensor[{s}], dtype={any}, shape={any}, num_inputs={d}\n{any}",
+    std.debug.print("Tensor[{s}], dtype={any}, shape={any}, num_inputs={d}\n{any}\n",
       .{@tagName(self.op), self.dtype, self.shape, self.inputs.len, data});
   }
 

@@ -41,13 +41,18 @@ public func runtime_launch_kernel(_ pointer: UnsafeMutableRawPointer?, _ source:
   guard let pointer else { return -1; }
   let runtime = Unmanaged<Runtime>.fromOpaque(pointer).takeUnretainedValue();
 
+  let threadDims = MTLSize(width: lidx, height: lidy, depth: lidz);
+  let gridDims = MTLSize(width: gidx, height: gidy, depth: gidz);
+
+  print("Launching metal kernel from swift runtime...");
+
   do {
     guard let done = runtime.device.makeSharedEvent() else {
       return -1;
     };
 
     let sourceString = String(cString: source);
-    let lib = try runtime.device.makeLibrary(source: sourceString, options: nil);
+    let lib = try runtime.device.makeLibrary(source: sourceString, options: MTLCompileOptions());
 
     let tableDescriptor = MTL4ArgumentTableDescriptor();
     tableDescriptor.label = "bindings";
@@ -56,7 +61,7 @@ public func runtime_launch_kernel(_ pointer: UnsafeMutableRawPointer?, _ source:
     let bindings = try runtime.device.makeArgumentTable(descriptor: tableDescriptor);
     let funcDescr = MTL4LibraryFunctionDescriptor();
     funcDescr.library = lib;
-    funcDescr.name = "";
+    funcDescr.name = "linda_program_kernel";
 
     let pipeDescr = MTL4ComputePipelineDescriptor();
     pipeDescr.computeFunctionDescriptor = funcDescr;
@@ -88,8 +93,6 @@ public func runtime_launch_kernel(_ pointer: UnsafeMutableRawPointer?, _ source:
     computeEncoder.setComputePipelineState(pipeline);
     computeEncoder.setArgumentTable(bindings);
 
-    let threadDims = MTLSize(width: gidx, height: gidy, depth: gidz);
-    let gridDims = MTLSize(width: lidx, height: lidy, depth: lidz);
 
     computeEncoder.dispatchThreadgroups(threadgroupsPerGrid: gridDims, threadsPerThreadgroup: threadDims);
 
@@ -129,6 +132,9 @@ public func runtime_clear_buffers(_ pointer: UnsafeMutableRawPointer?) -> Int {
 public func runtime_fill_buffer(_ pointer: UnsafeMutableRawPointer?, idx: Int, _ src: UnsafeRawPointer) -> Int {
   guard let pointer else { return -1; }
   let runtime = Unmanaged<Runtime>.fromOpaque(pointer).takeUnretainedValue();
+  if (idx >= runtime.buffers.count) {
+    return -1;
+  }
   let buf = runtime.buffers[idx];
   memcpy(buf.contents(), src, buf.length);
   return 0;

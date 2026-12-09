@@ -38,8 +38,8 @@ pub fn extractKernelDimensions(mlirCtx: c.MlirContext, mlirModule: c.MlirModule,
   const blockAttr = c.mlirOperationGetAttributeByName(op, stringRef("known_block_size"));
   const gridAttr = c.mlirOperationGetAttributeByName(op, stringRef("known_grid_size"));
   for (0..3) |i| {
-    threadDims[i] = @intCast(c.mlirDenseI32ArrayGetElement(blockAttr, 0));
-    blockDims[i] = @intCast(c.mlirDenseI32ArrayGetElement(gridAttr, 0));
+    threadDims[i] = @intCast(c.mlirDenseI32ArrayGetElement(blockAttr, @intCast(i)));
+    blockDims[i] = @intCast(c.mlirDenseI32ArrayGetElement(gridAttr, @intCast(i)));
   }
 }
 

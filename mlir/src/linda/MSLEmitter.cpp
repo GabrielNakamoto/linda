@@ -98,12 +98,11 @@ LogicalResult MSLEmitter::emitBinary(Operation *op, std::string _operator, AsmSt
 LogicalResult MSLEmitter::emitOffset(Operation::operand_range indices, llvm::ArrayRef<int64_t> shape, AsmState &state) {
   os << "[";
   if (indices.size() != shape.size()) return failure();
-  size_t n = shape.size();
-  size_t stride = 1;
-  for (size_t i=0; i<n; ++i) {
+  size_t n = shape.size(), stride = 1;
+  for (int i=n-1; i>=0; --i) {
     indices[i].printAsOperand(os, state);
     os << "*" << stride;
-    if (i < n-1) os << "+";
+    if (i > 0) os << "+";
     stride *= shape[i];
   }
   os << "]";
@@ -122,10 +121,10 @@ LogicalResult MSLEmitter::emitOp(Operation &op, Operation *scopeOp, int depth) {
   for (int i=0; i<depth; ++i) os << "  ";
   return TypeSwitch<Operation *, LogicalResult>(&op)
     .Case<scf::YieldOp, gpu::ReturnOp>([&](auto x) { return success(); })
-    .Case<gpu::GridDimOp>([&](auto x) { return this->emitGPUVar(x.getOperation(), "ldim", state, x.getDimension()); })
-    .Case<gpu::BlockDimOp>([&](auto x) { return this->emitGPUVar(x.getOperation(), "gdim", state, x.getDimension()); })
-    .Case<gpu::BlockIdOp>([&](auto x) { return this->emitGPUVar(x.getOperation(), "lidx", state, x.getDimension()); })
-    .Case<gpu::ThreadIdOp>([&](auto x) { return this->emitGPUVar(x.getOperation(), "gidx", state, x.getDimension()); })
+    .Case<gpu::GridDimOp>([&](auto x) { return this->emitGPUVar(x.getOperation(), "gdim", state, x.getDimension()); })
+    .Case<gpu::BlockDimOp>([&](auto x) { return this->emitGPUVar(x.getOperation(), "ldim", state, x.getDimension()); })
+    .Case<gpu::ThreadIdOp>([&](auto x) { return this->emitGPUVar(x.getOperation(), "lidx", state, x.getDimension()); })
+    .Case<gpu::BlockIdOp>([&](auto x) { return this->emitGPUVar(x.getOperation(), "bid", state, x.getDimension()); })
     .Case<arith::ConstantOp>([&](auto x) -> LogicalResult {
       if (failed(this->emitType(x.getResult())))
         return x.emitOpError("couldn't emit result type") << ": " << x.getResult().getType();
@@ -204,7 +203,8 @@ LogicalResult MSLEmitter::emitKernel(gpu::GPUFuncOp &op) {
     os << ",\n";
   }
 
-  os << "  uint3 gdim [[threads_per_grid]],\n  uint3 ldim [[threadgroups_per_grid]],\n";
+  os << "  uint3 bid [[threadgroup_position_in_grid]],\n";
+  os << "  uint3 gdim [[threadgroups_per_grid]],\n  uint3 ldim [[threads_per_threadgroup]],\n";
   os << "  uint3 gidx [[thread_position_in_grid]],\n  uint3 lidx [[thread_position_in_threadgroup]])\n{\n";
 
   for (auto &bb : op.getRegion().getBlocks())

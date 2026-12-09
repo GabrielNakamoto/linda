@@ -17,15 +17,17 @@ pub const MetalRuntime = struct {
   }
 
   pub fn exec(self: Self, gpa: std.mem.Allocator, kernel: runtime.KernelImage) ![]const u8 {
-    const last = kernel.schedule.items.len-1;
-    for (kernel.schedule.items) |node| {
+    for (kernel.schedule.items, 0..) |node, i| {
       const length = node.numel() * node.dtype.sizeOf();
-      const code = lmrb.lmrb_runtime_add_buffer(self.handle, @intCast(length));
-      if (code != 0) return error.MetalBufferAllocationFailed;
+      // std.debug.print("allocating {d} byte buffer unified on Metal\n", .{length});
+      if (lmrb.lmrb_runtime_add_buffer(self.handle, @intCast(length)) != 0)
+        return error.MetalBufferAllocationFailed;
 
-      if (node.op == .Buffer)
-        if (lmrb.lmrb_runtime_fill_buffer(self.handle, @intCast(last), @ptrCast(node.data)) != 0)
+      if (node.op == .Buffer) {
+        std.debug.print("filling buffer\n", .{});
+        if (lmrb.lmrb_runtime_fill_buffer(self.handle, @intCast(i), @ptrCast(node.data)) != 0)
           return error.FailedToFillMetalBuffer;
+      }
     }
 
     // should block until outputs have been realized
@@ -36,6 +38,7 @@ pub const MetalRuntime = struct {
     );
     if (launchCode != 0) return error.MetalKernelLaunchFailed;
 
+    const last = kernel.schedule.items.len-1;
     const data = lmrb.lmrb_runtime_get_buffer(self.handle, @intCast(last));
     const sink = kernel.schedule.items[last];
     const ptr: [*]const u8 = @ptrCast(data);
