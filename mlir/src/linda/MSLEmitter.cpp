@@ -13,6 +13,7 @@
 #include "mlir/Dialect/GPU/IR/GPUDialect.h"
 #include "mlir/Support/LogicalResult.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Support/FormatVariadic.h"
 
 #include <memory>
 #include <map>
@@ -116,6 +117,16 @@ LogicalResult MSLEmitter::emitGPUVar(Operation *op, std::string tag, AsmState &s
   return success();
 }
 
+struct AsmValue {
+  Value value;
+  AsmState &state;
+  friend llvm::raw_ostream &operator<<(llvm::raw_ostream &os, const AsmValue &v) {
+    v.value.printAsOperand(os, v.state);
+    return os;
+  }
+};
+inline AsmValue av(Value v, AsmState &s) { return {v, s}; }
+
 LogicalResult MSLEmitter::emitOp(Operation &op, Operation *scopeOp, int depth) {
   AsmState state(scopeOp);
   for (int i=0; i<depth; ++i) os << "  ";
@@ -166,20 +177,9 @@ LogicalResult MSLEmitter::emitOp(Operation &op, Operation *scopeOp, int depth) {
       return success();
     })
     .Case<scf::ForOp>([&](auto x) {
-      // TODO: cleaner way to chain/format this?
-      os << "for (int ";
-      x.getInductionVar().printAsOperand(os, state);
-      os << "=";
-      x.getLowerBound().printAsOperand(os, state);
-      os << ";";
-      x.getInductionVar().printAsOperand(os, state);
-      os << "<";
-      x.getUpperBound().printAsOperand(os, state);
-      os << ";";
-      x.getInductionVar().printAsOperand(os, state);
-      os << "+=";
-      x.getStep().printAsOperand(os, state);
-      os << ") {\n";
+      os << llvm::formatv("for (int {0} = {1}; {0} < {2}; {0} += {3}) {{\n",
+        av(x.getInductionVar(), state), av(x.getLowerBound(), state),
+        av(x.getUpperBound(), state), av(x.getStep(), state));
       for (auto &bb : x.getRegion().getBlocks()) for (auto &op : bb.getOperations())
           if (failed(this->emitOp(op, scopeOp, depth+1))) return failure();
       os << "}\n";
@@ -191,19 +191,13 @@ LogicalResult MSLEmitter::emitOp(Operation &op, Operation *scopeOp, int depth) {
 }
 
 LogicalResult MSLEmitter::emitKernel(gpu::GPUFuncOp &op) {
-  os << "kernel void " << op.getName().str() << "(\n";
+  os << "kernel void " << op.getName().str() << "(";
 
   AsmState state(op.getOperation());
-  for (auto &arg : op.getArguments()) {
-    os << "  ";
-    if (failed(this->emitType(arg)))
-      return op->emitOpError("couldn't emit arg type") << ": " << arg.getType();
-    os << " ";
-    arg.printAsOperand(os, state);
-    os << ",\n";
-  }
+  llvm::interleaveComma(op.getArguments(), os, [&](Value &v) {
+    os << "\n  "; this->emitType(v); os << " "; v.printAsOperand(os, state); });
 
-  os << "  uint3 bid [[threadgroup_position_in_grid]],\n";
+  os << ",\n  uint3 bid [[threadgroup_position_in_grid]],\n";
   os << "  uint3 gdim [[threadgroups_per_grid]],\n  uint3 ldim [[threads_per_threadgroup]],\n";
   os << "  uint3 gidx [[thread_position_in_grid]],\n  uint3 lidx [[thread_position_in_threadgroup]])\n{\n";
 
